@@ -1,0 +1,17 @@
+{
+  "name": "Расписание 9В-262 · АУГСГиП",
+  "short_name": "9В-262",
+  "description": "Онлайн-расписание группы 9В-262 с кабинетами и заменами из ВК",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0F1012",
+  "theme_color": "#0F1012",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: schedule-9v262
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    envVars:
+      - key: GROUP_NAME
+        value: "9В-262"
+      - key: VK_GROUP_ID
+        value: "-187395167"
+      - key: SYNC_INTERVAL_MINUTES
+        value: "15"
+      - key: VK_SERVICE_TOKEN
+        sync: false
+      - key: ADMIN_PIN
+        sync: false

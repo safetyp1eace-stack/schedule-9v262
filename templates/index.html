@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="bento">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F1012" id="meta-theme-color" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Расписание {{ group_name }} — {{ college_name }}</title>
+
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="/static/manifest.json" />
+
+  <!-- Pre-paint saved theme loader: zero FOUC -->
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("schedule_9v262_theme") || "bento";
+        var valid = ["bento", "obsidian", "swiss", "frost"];
+        if (valid.indexOf(saved) === -1) saved = "bento";
+        document.documentElement.setAttribute("data-theme", saved);
+        var colors = { bento: "#0F1012", obsidian: "#070B14", swiss: "#F4F5F7", frost: "#EAF0F8" };
+        var meta = document.getElementById("meta-theme-color");
+        if (meta) meta.setAttribute("content", colors[saved] || "#0F1012");
+      } catch (e) {}
+    })();
+  </script>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Manrope:wght@500;600;700;800&family=Unbounded:wght@700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <div class="initial-loader">
+      <div class="loader-badge">9В-262</div>
+      <div class="loader-text">Загружаем расписание и кабинеты из ВК…</div>
+    </div>
+  </div>
+
+  <!-- Theme Picker Modal -->
+  <div id="theme-modal" class="modal-backdrop hidden" onclick="closeModal('theme-modal')">
+    <div class="modal-box" onclick="event.stopPropagation()">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title">Выбери стиль сайта</h3>
+          <p class="modal-sub">Выбор сохранится в браузере автоматически</p>
+        </div>
+        <button class="icon-btn" onclick="closeModal('theme-modal')" aria-label="Закрыть">✕</button>
+      </div>
+      <div id="theme-grid" class="theme-grid"></div>
+    </div>
+  </div>
+
+  <!-- Bells Modal -->
+  <div id="bells-modal" class="modal-backdrop hidden" onclick="closeModal('bells-modal')">
+    <div class="modal-box modal-sm" onclick="event.stopPropagation()">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title">Расписание звонков</h3>
+          <p class="modal-sub">{{ group_name }} · {{ college_name }}</p>
+        </div>
+        <button class="icon-btn" onclick="closeModal('bells-modal')" aria-label="Закрыть">✕</button>
+      </div>
+      <div id="bells-list" class="bells-list"></div>
+    </div>
+  </div>
+
+  <!-- VK Photos Lightbox Modal -->
+  <div id="vk-modal" class="modal-backdrop hidden" onclick="closeModal('vk-modal')">
+    <div class="modal-box modal-lg" onclick="event.stopPropagation()">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title" id="vk-modal-title">Оригинал из ВК · МИС, ЛиДС</h3>
+          <p class="modal-sub" id="vk-modal-sub"></p>
+        </div>
+        <div class="modal-head-actions">
+          <a href="{{ vk_group_url }}" target="_blank" rel="noopener" class="btn-outline-sm">Открыть ВК ↗</a>
+          <button class="icon-btn" onclick="closeModal('vk-modal')" aria-label="Закрыть">✕</button>
+        </div>
+      </div>
+      <div id="vk-modal-body" class="vk-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Manual Upload / Override Modal -->
+  <div id="upload-modal" class="modal-backdrop hidden" onclick="closeModal('upload-modal')">
+    <div class="modal-box" onclick="event.stopPropagation()">
+      <div class="modal-head">
+        <div>
+          <h3 class="modal-title">Обновить кабинеты / замены</h3>
+          <p class="modal-sub">Загрузи скрины из ВК или впиши кабинеты вручную</p>
+        </div>
+        <button class="icon-btn" onclick="closeModal('upload-modal')" aria-label="Закрыть">✕</button>
+      </div>
+
+      <form id="manual-form" class="manual-form" onsubmit="submitManualUpdate(event)">
+        <div id="pin-field-wrap" class="form-row hidden">
+          <label class="form-label">PIN-код администратора</label>
+          <input type="password" name="pin" class="form-input" placeholder="Введи PIN" />
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label class="form-label">Дата</label>
+            <input type="date" name="date_iso" id="manual-date" class="form-input" required />
+          </div>
+          <div class="form-row">
+            <label class="form-label">Неделя</label>
+            <select name="week_number" id="manual-week" class="form-input">
+              <option value="">Авто по календарю</option>
+              <option value="1">1 неделя (нечётная)</option>
+              <option value="2">2 неделя (чётная)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label class="form-label">Скриншоты из ВК (таблица кабинетов и/или лист замен)</label>
+          <input type="file" name="files" id="manual-files" accept="image/*" multiple class="form-input form-file" />
+          <p class="form-hint" id="upload-ai-hint">
+            Если подключён Gemini API, поля кабинетов ниже можно оставить пустыми — ИИ сам прочитает скрины.
+          </p>
+        </div>
+
+        <div class="form-row">
+          <label class="form-label">Или укажи кабинеты вручную (по номеру пары)</label>
+          <div class="rooms-input-grid">
+            <input type="text" id="r-pair-1" class="form-input mono" placeholder="1 пара" />
+            <input type="text" id="r-pair-2" class="form-input mono" placeholder="2 пара (напр. 146)" />
+            <input type="text" id="r-pair-3" class="form-input mono" placeholder="3 пара (напр. 313)" />
+            <input type="text" id="r-pair-4" class="form-input mono" placeholder="4 пара (336-2, 210)" />
+            <input type="text" id="r-pair-5" class="form-input mono" placeholder="5 пара" />
+            <input type="text" id="r-pair-6" class="form-input mono" placeholder="6 пара" />
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button type="button" class="btn-outline-sm" onclick="closeModal('upload-modal')">Отмена</button>
+          <button type="submit" id="manual-submit-btn" class="btn-accent">Сохранить</button>
+        </div>
+        <div id="manual-msg" class="form-msg"></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script>
+    window.__INIT_CONFIG__ = {
+      groupName: {{ group_name | tojson }},
+      collegeName: {{ college_name | tojson }},
+      vkGroupUrl: {{ vk_group_url | tojson }}
+    };
+  </script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
