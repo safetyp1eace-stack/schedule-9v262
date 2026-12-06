@@ -71,6 +71,7 @@ const appState = {
   weekShowAll: false,
   syncing: false,
   vkModalPhotoIdx: 0,
+  vkModalRotation: 0,
   vkModalDay: null,
   toastTimer: null,
 };
@@ -312,13 +313,23 @@ function openVkModalForDay(dayObj) {
   const target = dayObj || getCurrentDayPayload() || (ov ? ov.tomorrow : null);
   appState.vkModalDay = target;
   appState.vkModalPhotoIdx = 0;
+  appState.vkModalRotation = 0;
   renderVkModal();
   openModal("vk-modal");
 }
 
 function setVkModalPhoto(idx) {
   appState.vkModalPhotoIdx = idx;
+  appState.vkModalRotation = 0;
   renderVkModal();
+}
+
+function rotateVkModalPhoto() {
+  appState.vkModalRotation = (appState.vkModalRotation + 90) % 360;
+  const img = document.getElementById("vk-lightbox-img");
+  if (img) {
+    img.style.transform = `rotate(${appState.vkModalRotation}deg)`;
+  }
 }
 
 function renderVkModal() {
@@ -335,24 +346,30 @@ function renderVkModal() {
   const photos = day.vk_photos || [];
   if (photos.length > 0) {
     const idx = Math.min(appState.vkModalPhotoIdx, photos.length - 1);
-    const tabs =
-      photos.length > 1
-        ? `<div class="vk-photo-tabs">
-            ${photos
-              .map(
-                (_, i) => `
-              <button class="tab-btn ${i === idx ? "active" : ""}" onclick="setVkModalPhoto(${i})">
-                ${i === 0 ? "1/2 · Кабинеты" : i === 1 ? "2/2 · Лист замен" : `Фото ${i + 1}`}
-              </button>
-            `
-              )
-              .join("")}
-          </div>`
-        : "";
+    const tabs = `
+      <div class="vk-photo-tabs" style="justify-content:space-between;flex-wrap:wrap;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ${
+            photos.length > 1
+              ? photos
+                  .map(
+                    (_, i) => `
+                  <button class="tab-btn ${i === idx ? "active" : ""}" onclick="setVkModalPhoto(${i})">
+                    ${i === 0 ? "1/2 · Кабинеты" : i === 1 ? "2/2 · Лист замен" : `Фото ${i + 1}`}
+                  </button>
+                `
+                  )
+                  .join("")
+              : ""
+          }
+        </div>
+        <button class="btn-outline-sm" onclick="rotateVkModalPhoto()">Повернуть 90° ↻</button>
+      </div>
+    `;
     bodyEl.innerHTML = `
       ${tabs}
       <div class="vk-img-wrap">
-        <img src="${esc(photos[idx])}" alt="Фото расписания из ВК" />
+        <img id="vk-lightbox-img" src="${esc(photos[idx])}" alt="Фото расписания из ВК" style="transition:transform 0.2s ease;" />
       </div>
     `;
   } else {
