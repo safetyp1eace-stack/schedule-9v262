@@ -30,10 +30,20 @@ COLLEGE_NAME = os.getenv("COLLEGE_NAME", "АУГСГиП · МИС, ЛиДС").s
 # Official VK group: https://vk.com/club187395167
 VK_GROUP_ID = int(os.getenv("VK_GROUP_ID", "-187395167"))
 VK_GROUP_URL = os.getenv("VK_GROUP_URL", "https://vk.com/club187395167").strip()
-VK_SERVICE_TOKEN = os.getenv("VK_SERVICE_TOKEN", "").strip()
+def _clean_secret(raw: str, var_name: str) -> str:
+    val = (raw or "").strip().strip('"').strip("'").strip()
+    prefix = f"{var_name}="
+    if val.startswith(prefix):
+        val = val[len(prefix) :].strip().strip('"').strip("'")
+    # Remove any accidental whitespace/newlines from copy-pasting into hosting dashboards
+    val = "".join(val.split())
+    return val
 
-# Free Gemini API key from https://aistudio.google.com/apikey
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+
+VK_SERVICE_TOKEN = _clean_secret(os.getenv("VK_SERVICE_TOKEN", ""), "VK_SERVICE_TOKEN")
+
+# Optional Gemini API key (built-in OCR works without any AI keys)
+GEMINI_API_KEY = _clean_secret(os.getenv("GEMINI_API_KEY", ""), "GEMINI_API_KEY")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
 SYNC_INTERVAL_MINUTES = max(5, int(os.getenv("SYNC_INTERVAL_MINUTES", "15")))

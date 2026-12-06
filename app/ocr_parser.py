@@ -538,10 +538,65 @@ def _parse_substitutions_image(img: Image.Image, block: dict[str, Any]) -> dict[
     }
 
 
+def _parse_single_oriented_image(img: Image.Image) -> dict[str, Any] | None:
+    """Attempt table detection and OCR at the image's current orientation."""
+    gray = np.asarray(img.convert("L"))
+    blocks = _find_table_blocks(gray)
+    if not blocks:
+        return None
+
+    # Substitutions sheet: single wide table with >= 9 columns (10 vertical lines)
+    if len(blocks) == 1 and len(blocks[0]["x_lines"]) >= 9:
+        sub_res = _parse_substitutions_image(img, blocks[0])
+        if sub_res["date_iso"] or sub_res["all_substitutions_count"] > 0 or sub_res["substitutions"]:
+            return sub_res
+        return None
+
+    # Rooms sheet: 1 or 2 tables with 7 columns (8 vertical lines each)
+    room_res = _parse_rooms_image(img, blocks)
+    if room_res["matched_group"] or room_res["date_iso"]:
+        return room_res
+    return None
+
+
+def _parse_image_auto_rotate(raw_bytes: bytes) -> dict[str, Any] | None:
+    """
+    Auto-detect sheet orientation (0°, 90°, 270°, 180°).
+    If the college uploads a portrait scan (height > width, rotated 90° CW like 1588x2246),
+    try 90° CCW (ROTATE_90) and 270° (ROTATE_270) first!
+    """
+    base_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+    w, h = base_img.size
+
+    if h > w:
+        # Portrait image -> landscape table rotated 90° CW (fix via ROTATE_90) or CCW (ROTATE_270)
+        angles = [90, 270, 0, 180]
+    else:
+        angles = [0, 180, 90, 270]
+
+    for angle in angles:
+        if angle == 0:
+            candidate = base_img
+        elif angle == 90:
+            candidate = base_img.transpose(Image.Transpose.ROTATE_90)
+        elif angle == 180:
+            candidate = base_img.transpose(Image.Transpose.ROTATE_180)
+        else:
+            candidate = base_img.transpose(Image.Transpose.ROTATE_270)
+
+        parsed = _parse_single_oriented_image(candidate)
+        if parsed is not None:
+            if angle != 0:
+                logger.info("Auto-rotated schedule image by %d° (%dx%d)", angle, w, h)
+            return parsed
+
+    return None
+
+
 def parse_schedule_images_locally(images: list[tuple[bytes, str]]) -> dict[str, Any]:
     """
     Zero-API-key parser for МИС, ЛиДС schedule photos (1/2 rooms + 2/2 substitutions).
-    Uses exact table grid detection + Tesseract (Docker/Linux) or Windows OCR (local Windows).
+    Supports rotated portrait scans (90°/270°/180°) automatically!
     """
     result: dict[str, Any] = {
         "is_schedule_post": False,
@@ -553,35 +608,27 @@ def parse_schedule_images_locally(images: list[tuple[bytes, str]]) -> dict[str, 
     }
 
     for raw_bytes, _mime in images:
-        img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
-        gray = np.asarray(img.convert("L"))
-        blocks = _find_table_blocks(gray)
-        if not blocks:
+        parsed = _parse_image_auto_rotate(raw_bytes)
+        if not parsed:
             continue
 
-        # Classify image by table geometry:
-        # - Substitutions sheet: single wide table with >= 9 columns (10 vertical lines)
-        # - Rooms sheet: 1 or 2 tables with 7 columns (8 vertical lines each)
-        if len(blocks) == 1 and len(blocks[0]["x_lines"]) >= 9:
-            sub_res = _parse_substitutions_image(img, blocks[0])
+        if parsed["kind"] == "substitutions":
             result["is_schedule_post"] = True
-            if sub_res["date_iso"] and not result["date_iso"]:
-                result["date_iso"] = sub_res["date_iso"]
-            if sub_res["week_number"] and not result["week_number"]:
-                result["week_number"] = sub_res["week_number"]
-            result["substitutions"].extend(sub_res["substitutions"])
+            if parsed["date_iso"] and not result["date_iso"]:
+                result["date_iso"] = parsed["date_iso"]
+            if parsed["week_number"] and not result["week_number"]:
+                result["week_number"] = parsed["week_number"]
+            result["substitutions"].extend(parsed["substitutions"])
             result["all_substitutions_count"] = max(
-                result["all_substitutions_count"], sub_res["all_substitutions_count"]
+                result["all_substitutions_count"], parsed["all_substitutions_count"]
             )
         else:
-            room_res = _parse_rooms_image(img, blocks)
-            if room_res["matched_group"] or room_res["date_iso"]:
-                result["is_schedule_post"] = True
-            if room_res["date_iso"]:
-                result["date_iso"] = room_res["date_iso"]
-            if room_res["week_number"]:
-                result["week_number"] = room_res["week_number"]
-            if room_res["matched_group"]:
-                result["rooms"] = room_res["rooms"]
+            result["is_schedule_post"] = True
+            if parsed["date_iso"]:
+                result["date_iso"] = parsed["date_iso"]
+            if parsed["week_number"]:
+                result["week_number"] = parsed["week_number"]
+            if parsed["matched_group"]:
+                result["rooms"] = parsed["rooms"]
 
     return result

@@ -198,6 +198,7 @@ async def api_overview():
         "bells": BELLS,
         "sync": {
             "vk_configured": bool(VK_SERVICE_TOKEN),
+            "vk_token_len": len(VK_SERVICE_TOKEN),
             "gemini_configured": bool(GEMINI_API_KEY),
             "ocr_available": bool(GEMINI_API_KEY or is_local_ocr_available()),
             "admin_pin_required": bool(ADMIN_PIN),

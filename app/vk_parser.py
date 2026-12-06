@@ -28,7 +28,10 @@ from .schedule_data import calc_week_number
 
 logger = logging.getLogger("schedule.vk_parser")
 
-VK_API_URL = "https://api.vk.com/method/wall.get"
+VK_API_URLS = [
+    "https://api.vk.com/method/wall.get",
+    "https://api.vk.ru/method/wall.get",
+]
 VK_API_VERSION = "5.199"
 
 GEMINI_PROMPT = f"""Ты точный парсер расписания колледжа СПб ГБПОУ АУГСГиП (отделение МИС, ЛиДС) для учебной группы **{GROUP_NAME}**.
@@ -99,8 +102,24 @@ def _is_likely_schedule_post(text: str, photos_count: int) -> bool:
     return photos_count >= 2 and len(low.strip()) < 40
 
 
+_RU_MONTHS_RX = {
+    "январ": 1,
+    "феврал": 2,
+    "март": 3,
+    "апрел": 4,
+    "ма": 5,
+    "июн": 6,
+    "июл": 7,
+    "август": 8,
+    "сентябр": 9,
+    "октябр": 10,
+    "ноябр": 11,
+    "декабр": 12,
+}
+
+
 def _extract_date_from_text(text: str, post_ts: int | None = None) -> tuple[str | None, int | None]:
-    """Regex parser for VK post text like 'замены на 05.12 сб' or '05.12.2026 (2 неделя)'."""
+    """Regex parser for VK post text like 'замены на 05.12 сб' or 'Замены на понедельник, 7декабря'."""
     date_iso = None
     week_num = None
     post_dt = datetime.fromtimestamp(post_ts, tz=TZ) if post_ts else datetime.now(TZ)
@@ -119,7 +138,6 @@ def _extract_date_from_text(text: str, post_ts: int | None = None) -> tuple[str 
         if m_short:
             d, mo = int(m_short.group(1)), int(m_short.group(2))
             y = post_dt.year
-            # Handle late December post for January
             if post_dt.month == 12 and mo == 1:
                 y += 1
             elif post_dt.month == 1 and mo == 12:
@@ -128,6 +146,27 @@ def _extract_date_from_text(text: str, post_ts: int | None = None) -> tuple[str 
                 date_iso = date(y, mo, d).isoformat()
             except ValueError:
                 date_iso = None
+        else:
+            # Handle Russian month words with or without space: "7декабря", "7 декабря"
+            m_word = re.search(
+                r"\b(\d{1,2})\s*(январ[яь]?|феврал[яь]?|март[а]?|апрел[яь]?|ма[яй]|июн[яь]?|июл[яь]?|август[а]?|сентябр[яь]?|октябр[яь]?|ноябр[яь]?|декабр[яь]?)",
+                text,
+                flags=re.IGNORECASE,
+            )
+            if m_word:
+                d = int(m_word.group(1))
+                word_low = m_word.group(2).lower()
+                mo = next((num for stem, num in _RU_MONTHS_RX.items() if word_low.startswith(stem)), 0)
+                if mo:
+                    y = post_dt.year
+                    if post_dt.month == 12 and mo == 1:
+                        y += 1
+                    elif post_dt.month == 1 and mo == 12:
+                        y -= 1
+                    try:
+                        date_iso = date(y, mo, d).isoformat()
+                    except ValueError:
+                        date_iso = None
 
     m_week = re.search(r"([12])\s*недел", text, flags=re.IGNORECASE)
     if m_week:
@@ -152,10 +191,20 @@ async def fetch_vk_wall_posts(count: int = 8) -> list[dict[str, Any]]:
         "v": VK_API_VERSION,
         "access_token": VK_SERVICE_TOKEN,
     }
+    payload = None
+    last_exc: Exception | None = None
     async with httpx.AsyncClient(timeout=20.0) as client:
-        resp = await client.get(VK_API_URL, params=params)
-        resp.raise_for_status()
-        payload = resp.json()
+        for api_url in VK_API_URLS:
+            try:
+                resp = await client.get(api_url, params=params)
+                resp.raise_for_status()
+                payload = resp.json()
+                break
+            except Exception as exc:
+                last_exc = exc
+                continue
+    if payload is None:
+        raise RuntimeError(f"VK API недоступен: {last_exc}")
 
     if "error" in payload:
         err = payload["error"]
