@@ -405,10 +405,9 @@ def _extract_header_date_week(text: str) -> tuple[str | None, int | None]:
 def _clean_room_text(raw: str) -> str | None:
     s = raw.replace("\n", " ").strip()
     s = re.sub(r"\s+", " ", s)
-    if not s or s in {"-", "—", "–", ".", "_", ","}:
-        return None
-    s = s.strip("|[]() ")
-    if not s or s in {"-", "—", "–"}:
+    # Strip stray border/dash punctuation from edges (fixes "145 -", ">", "|", etc.)
+    s = s.strip("|-–—_.,:;<>[]()~=+*«»'\"\\ /")
+    if not s:
         return None
 
     low = s.lower()
@@ -423,9 +422,18 @@ def _clean_room_text(raw: str) -> str | None:
         s = s.translate(str.maketrans("зЗоОбБ", "330066"))
         # Dot between room numbers (e.g. "336-2.330") is almost always a comma
         s = re.sub(r"(?<=\d)\.(?=\d{2,3}\b)", ", ", s)
+        # Keep only valid room characters: digits, hyphen, comma, slash, space, Cyrillic/Latin suffix letter
+        s = re.sub(r"[^0-9А-Яа-яA-Za-z,\-/ ]+", "", s)
+        s = re.sub(r"\s+", " ", s).strip("|-–—_,/ ")
 
     s = s.replace(" ,", ",").replace(", ", ",")
     s = re.sub(r",(?=\S)", ", ", s)
+
+    # Real college room numbers always have at least 2 consecutive digits (e.g. 128, 336-2, 330)
+    # Reject single punctuation/noise like ">", "-", "1", "l" so empty cells never spawn phantom classes!
+    if not re.search(r"\d{2,}", s):
+        return None
+
     return s or None
 
 

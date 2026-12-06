@@ -172,8 +172,13 @@ def expand_pair_spec(spec: Any) -> list[int]:
 def _normalize_room(val: Any) -> str | None:
     if val is None:
         return None
-    s = str(val).strip()
-    if not s or s in {"-", "—", "–", "нет", "None", "null", "---"}:
+    s = str(val).strip().strip("|-–—_.,:;<>[]()~=+*«»'\"\\ ")
+    if not s or s.lower() in {"нет", "none", "null"}:
+        return None
+    low = s.lower()
+    if any(w in low for w in ("д/о", "практ", "зал", "дист", "огта", "библ", "акт")):
+        return s
+    if not re.search(r"\d{2,}", s):
         return None
     return s
 
