@@ -55,6 +55,8 @@ _sync_lock = asyncio.Lock()
 
 
 async def _background_sync_loop() -> None:
+    # Let Uvicorn pass Render /health immediately before heavy OCR runs
+    await asyncio.sleep(3)
     while True:
         try:
             async with _sync_lock:
@@ -275,7 +277,7 @@ async def api_manual_update(
                 parsed = await parse_images_with_gemini(image_payloads)
                 src = "upload_ai"
             else:
-                parsed = parse_schedule_images_locally(image_payloads)
+                parsed = await asyncio.to_thread(parse_schedule_images_locally, image_payloads)
                 src = "upload_ocr"
             resolved_date = (parsed.get("date_iso") or date_iso or "").strip()
             if not resolved_date:

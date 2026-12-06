@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import base64
+import gc
 import json
 import logging
 import re
@@ -318,6 +320,7 @@ async def sync_from_vk(force: bool = False) -> dict[str, Any]:
     updated_dates: list[str] = []
     skipped = 0
     errors: list[str] = []
+    processed_schedule_posts = 0
 
     for post in posts:
         post_id = post["id"]
@@ -326,6 +329,11 @@ async def sync_from_vk(force: bool = False) -> dict[str, Any]:
         # Skip text-only posts or unrelated announcements (like passport reminders)
         if not _is_likely_schedule_post(post["text"], len(photos)):
             continue
+
+        # Only parse the latest 3 schedule posts to keep RAM & startup fast on free hosting
+        if processed_schedule_posts >= 3:
+            break
+        processed_schedule_posts += 1
 
         if not force and is_post_parsed(post_id, require_ai=bool(GEMINI_API_KEY or is_local_ocr_available())):
             skipped += 1
@@ -339,10 +347,14 @@ async def sync_from_vk(force: bool = False) -> dict[str, Any]:
                 images = await _download_photos(photos)
                 parsed = await parse_images_with_gemini(images, post_text=post["text"])
                 source_tag = "vk_ai"
+                del images
             elif is_local_ocr_available():
                 images = await _download_photos(photos)
-                parsed = parse_schedule_images_locally(images)
+                # Run CPU-bound OCR in a worker thread so FastAPI /health NEVER blocks!
+                parsed = await asyncio.to_thread(parse_schedule_images_locally, images)
                 source_tag = "vk_ocr"
+                del images
+                gc.collect()
 
             if parsed is not None:
                 # Fallback to post text date if OCR missed header date

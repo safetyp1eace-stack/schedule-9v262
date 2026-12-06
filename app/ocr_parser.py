@@ -18,6 +18,7 @@ from PIL import Image, ImageOps
 from .config import GROUP_NAME
 
 logger = logging.getLogger("schedule.ocr")
+os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 
 # Match group like "9В-262" even if OCR confuses Cyrillic В with Latin B or drops dash
 def _build_group_pattern(group_name: str) -> re.Pattern[str]:
@@ -160,14 +161,59 @@ $results | ConvertTo-Json -Compress
         return [str(x or "") for x in parsed]
 
 
-def _ocr_batch_tesseract(pil_images: list[Image.Image], psm: int = 6) -> list[str]:
+def _ocr_single_tesseract(im: Image.Image, psm: int = 6) -> str:
     pytesseract = _configure_pytesseract()
     cfg = f"--oem 3 --psm {psm}"
-    out: list[str] = []
-    for im in pil_images:
-        txt = pytesseract.image_to_string(im, lang="rus+eng", config=cfg)
-        out.append(txt.strip())
-    return out
+    return pytesseract.image_to_string(im, lang="rus+eng", config=cfg).strip()
+
+
+def _ocr_column_strip_tesseract(
+    img: Image.Image,
+    x1: int,
+    x2: int,
+    ys: list[int],
+    row_start: int = 1,
+) -> dict[int, str]:
+    """
+    Fast 1-shot Tesseract OCR for an entire table column (e.g. 'группа' or 'гр.').
+    Uses ONE tesseract process instead of spawning 50+ processes (critical for Render Free 0.1 CPU!).
+    Returns {row_index: text}.
+    """
+    pytesseract = _configure_pytesseract()
+    y_top = ys[row_start]
+    y_bot = ys[-1]
+    if y_bot <= y_top + 10 or x2 <= x1 + 6:
+        return {}
+
+    scale = 2
+    crop = img.crop((x1 + 2, y_top, x2 - 2, y_bot)).convert("L")
+    crop = crop.resize((crop.width * scale, crop.height * scale), Image.Resampling.LANCZOS)
+    data = pytesseract.image_to_data(
+        crop,
+        lang="rus+eng",
+        config="--oem 3 --psm 6",
+        output_type=pytesseract.Output.DICT,
+    )
+
+    row_words: dict[int, list[str]] = {}
+    n = len(data.get("text", []))
+    for i in range(n):
+        word = (data["text"][i] or "").strip()
+        if not word:
+            continue
+        wy = int(data["top"][i]) + int(data["height"][i]) / 2.0
+        orig_y = y_top + (wy / scale)
+        # Map word center Y back to its exact grid row
+        for r in range(row_start, len(ys) - 1):
+            if ys[r] <= orig_y <= ys[r + 1]:
+                row_words.setdefault(r, []).append(word)
+                break
+
+    return {r: " ".join(words) for r, words in row_words.items()}
+
+
+def _ocr_batch_tesseract(pil_images: list[Image.Image], psm: int = 6) -> list[str]:
+    return [_ocr_single_tesseract(im, psm=psm) for im in pil_images]
 
 
 def ocr_images_batch(pil_images: list[Image.Image], psm: int = 6) -> list[str]:
@@ -386,38 +432,58 @@ def _clean_room_text(raw: str) -> str | None:
 def _parse_rooms_image(img: Image.Image, blocks: list[dict[str, Any]]) -> dict[str, Any]:
     w, h = img.size
     min_table_y = min(b["y_lines"][0] for b in blocks)
-    header_box = (int(w * 0.15), max(0, int(min_table_y - h * 0.12)), int(w * 0.85), min_table_y)
+    header_box = (int(w * 0.12), max(0, int(min_table_y - h * 0.13)), int(w * 0.88), min_table_y)
     header_img = _prep_cell(img, header_box, scale=2, pad_in=0)
-
-    # Collect all col-0 (group name) cells from all 7-column blocks
-    group_cells: list[tuple[dict[str, Any], int, Image.Image]] = []
-    for block in blocks:
-        xs = block["x_lines"]
-        ys = block["y_lines"]
-        if len(xs) < 7:
-            continue
-        for r in range(1, len(ys) - 1):
-            if ys[r + 1] - ys[r] < 10:
-                continue
-            box = (xs[0], ys[r], xs[1], ys[r + 1])
-            if not _is_dash_or_empty(img, box):
-                group_cells.append((block, r, _prep_cell(img, box, scale=3, pad_in=2)))
-
-    # Batch OCR header + all group labels in ONE fast pass!
-    batch_imgs = [header_img] + [c[2] for c in group_cells]
-    texts = ocr_images_batch(batch_imgs, psm=7)
-
-    header_txt = texts[0]
-    date_iso, week_num = _extract_header_date_week(header_txt)
 
     matched_block = None
     matched_row = None
-    for idx, txt in enumerate(texts[1:]):
-        cleaned = txt.replace("\n", " ").strip()
-        if GROUP_REGEX.search(cleaned):
-            matched_block, matched_row, _ = group_cells[idx]
-            logger.info("OCR matched group row %r -> %s", cleaned, GROUP_NAME)
-            break
+
+    if _has_tesseract():
+        # Fast Linux/Docker path: 1 call for header + 1 call per table column strip (~3 spawns total!)
+        header_txt = _ocr_single_tesseract(header_img, psm=6)
+        date_iso, week_num = _extract_header_date_week(header_txt)
+
+        for block in blocks:
+            xs = block["x_lines"]
+            ys = block["y_lines"]
+            if len(xs) < 7 or len(ys) < 3:
+                continue
+            col_map = _ocr_column_strip_tesseract(img, xs[0], xs[1], ys, row_start=1)
+            for r, txt in col_map.items():
+                if GROUP_REGEX.search(txt):
+                    matched_block = block
+                    matched_row = r
+                    logger.info("Tesseract strip matched group row %r -> %s", txt, GROUP_NAME)
+                    break
+            if matched_block is not None:
+                break
+    else:
+        # Windows native batch OCR path (all crops processed in 1 PowerShell call)
+        group_cells: list[tuple[dict[str, Any], int, Image.Image]] = []
+        for block in blocks:
+            xs = block["x_lines"]
+            ys = block["y_lines"]
+            if len(xs) < 7:
+                continue
+            for r in range(1, len(ys) - 1):
+                if ys[r + 1] - ys[r] < 10:
+                    continue
+                box = (xs[0], ys[r], xs[1], ys[r + 1])
+                if not _is_dash_or_empty(img, box):
+                    group_cells.append((block, r, _prep_cell(img, box, scale=3, pad_in=2)))
+
+        batch_imgs = [header_img] + [c[2] for c in group_cells]
+        texts = ocr_images_batch(batch_imgs, psm=7)
+
+        header_txt = texts[0]
+        date_iso, week_num = _extract_header_date_week(header_txt)
+
+        for idx, txt in enumerate(texts[1:]):
+            cleaned = txt.replace("\n", " ").strip()
+            if GROUP_REGEX.search(cleaned):
+                matched_block, matched_row, _ = group_cells[idx]
+                logger.info("OCR matched group row %r -> %s", cleaned, GROUP_NAME)
+                break
 
     rooms: dict[str, str | None] = {str(p): None for p in range(1, 7)}
     if matched_block is not None and matched_row is not None:
@@ -449,43 +515,55 @@ def _parse_substitutions_image(img: Image.Image, block: dict[str, Any]) -> dict[
     xs = block["x_lines"]
     ys = block["y_lines"]
 
-    # Header date row is usually inside the table (row 2) or just above
     date_iso = None
     week_num = None
-    header_candidates: list[Image.Image] = []
-    for r in range(min(4, len(ys) - 1)):
-        if ys[r + 1] - ys[r] >= 12:
-            header_candidates.append(_prep_cell(img, (xs[0], ys[r], xs[-1], ys[r + 1]), scale=2, pad_in=2))
-
-    # Data rows: col 1 is 'гр.' (group name), col 0 is row index '№'
-    data_rows: list[int] = []
-    grp_imgs: list[Image.Image] = []
-    for r in range(2, len(ys) - 1):
-        if ys[r + 1] - ys[r] < 12:
-            continue
-        grp_box = (xs[1], ys[r], xs[2], ys[r + 1])
-        if not _is_dash_or_empty(img, grp_box):
-            data_rows.append(r)
-            grp_imgs.append(_prep_cell(img, grp_box, scale=3, pad_in=2))
-
-    batch_texts = ocr_images_batch(header_candidates + grp_imgs, psm=7)
-    for htxt in batch_texts[: len(header_candidates)]:
-        d_iso, wk = _extract_header_date_week(htxt)
-        if d_iso and not date_iso:
-            date_iso = d_iso
-        if wk and not week_num:
-            week_num = wk
-
-    grp_texts = batch_texts[len(header_candidates) :]
-    # Count real substitution rows (rows whose group cell looks like a group code, not header 'гр.' or date)
     real_rows = 0
     matched_rows: list[int] = []
-    for r, gtxt in zip(data_rows, grp_texts):
-        cleaned = gtxt.replace("\n", " ").strip()
-        if re.search(r"\d", cleaned) and not re.search(r"20\d{2}", cleaned):
-            real_rows += 1
-        if GROUP_REGEX.search(cleaned):
-            matched_rows.append(r)
+
+    if _has_tesseract():
+        # Fast Linux/Docker path: 1 call for top header band + 1 call for 'гр.' column strip!
+        hdr_bot = ys[min(4, len(ys) - 1)]
+        hdr_img = _prep_cell(img, (xs[0], ys[0], xs[-1], hdr_bot), scale=2, pad_in=2)
+        date_iso, week_num = _extract_header_date_week(_ocr_single_tesseract(hdr_img, psm=6))
+
+        if len(ys) > 3:
+            col_map = _ocr_column_strip_tesseract(img, xs[1], xs[2], ys, row_start=2)
+            for r, cleaned in col_map.items():
+                if re.search(r"\d", cleaned) and not re.search(r"20\d{2}", cleaned):
+                    real_rows += 1
+                if GROUP_REGEX.search(cleaned):
+                    matched_rows.append(r)
+    else:
+        header_candidates: list[Image.Image] = []
+        for r in range(min(4, len(ys) - 1)):
+            if ys[r + 1] - ys[r] >= 12:
+                header_candidates.append(_prep_cell(img, (xs[0], ys[r], xs[-1], ys[r + 1]), scale=2, pad_in=2))
+
+        data_rows: list[int] = []
+        grp_imgs: list[Image.Image] = []
+        for r in range(2, len(ys) - 1):
+            if ys[r + 1] - ys[r] < 12:
+                continue
+            grp_box = (xs[1], ys[r], xs[2], ys[r + 1])
+            if not _is_dash_or_empty(img, grp_box):
+                data_rows.append(r)
+                grp_imgs.append(_prep_cell(img, grp_box, scale=3, pad_in=2))
+
+        batch_texts = ocr_images_batch(header_candidates + grp_imgs, psm=7)
+        for htxt in batch_texts[: len(header_candidates)]:
+            d_iso, wk = _extract_header_date_week(htxt)
+            if d_iso and not date_iso:
+                date_iso = d_iso
+            if wk and not week_num:
+                week_num = wk
+
+        grp_texts = batch_texts[len(header_candidates) :]
+        for r, gtxt in zip(data_rows, grp_texts):
+            cleaned = gtxt.replace("\n", " ").strip()
+            if re.search(r"\d", cleaned) and not re.search(r"20\d{2}", cleaned):
+                real_rows += 1
+            if GROUP_REGEX.search(cleaned):
+                matched_rows.append(r)
 
     substitutions: list[dict[str, Any]] = []
     for r in matched_rows:
